@@ -226,13 +226,18 @@ See https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.3.
     dpop_nonce => binary()
 }.
 
+?DOC(#{since => <<"3.7.2">>}).
+-type trusted_audiences_fun() ::
+    fun(([binary()]) -> boolean())
+    | fun(([binary()], #{claims => oidcc_jwt_util:claims(), client_id => binary()}) -> boolean()).
+
 ?DOC(#{since => <<"3.2.0">>}).
 -type validate_jwt_opts() ::
     #{
         signing_algs => [binary()] | undefined,
         encryption_algs => [binary()] | undefined,
         encryption_encs => [binary()] | undefined,
-        trusted_audiences => [binary()] | any,
+        trusted_audiences => [binary()] | trusted_audiences_fun() | any,
         refresh_jwks => oidcc_jwt_util:refresh_jwks_for_unknown_kid_fun()
     }.
 
@@ -1158,9 +1163,28 @@ authorization_headers(
     maps:from_list([{list_to_binary(Key), list_to_binary([Value])} || {Key, Value} <- Header]).
 
 -spec verify_aud_claim(Claims, ClientId, TrustedAudiences) -> ok | {error, error()} when
-    Claims :: oidcc_jwt_util:claims(), ClientId :: binary(), TrustedAudiences :: [binary()] | any.
+    Claims :: oidcc_jwt_util:claims(),
+    ClientId :: binary(),
+    TrustedAudiences :: [binary()] | trusted_audiences_fun() | any.
 verify_aud_claim(#{<<"aud">> := ClientId}, ClientId, _TrustedAudiences) ->
     ok;
+verify_aud_claim(#{<<"aud">> := Audience0} = Claims, ClientId, TrustedAudiencesFn) when
+    is_function(TrustedAudiencesFn)
+->
+    Audience =
+        case is_list(Audience0) of
+            true -> Audience0;
+            false -> [Audience0]
+        end,
+    Result =
+        case erlang:fun_info(TrustedAudiencesFn, arity) of
+            {arity, 1} -> TrustedAudiencesFn(Audience);
+            {arity, 2} -> TrustedAudiencesFn(Audience, #{claims => Claims, client_id => ClientId})
+        end,
+    case Result of
+        true -> ok;
+        false -> {error, {missing_claim, {<<"aud">>, {user_function, Audience}}, Claims}}
+    end;
 verify_aud_claim(#{<<"aud">> := Audience} = Claims, ClientId, any) when is_list(Audience) ->
     case lists:member(ClientId, Audience) of
         true -> ok;
